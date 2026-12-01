@@ -51,7 +51,7 @@ func TestClaudeTUISafeguardsInEnv(t *testing.T) {
 		t.Fatalf("the same safeguards started %d runs, want 1", len(runs))
 	}
 	for _, log := range runs {
-		if !strings.Contains(log, `extra {"safeguards":[{"type":"dangerous_tool_use","classifier_context":"The user allows file edits in the project."}]} betas dangerous-tool-use-`) {
+		if !strings.Contains(log, `extra {"max_tokens":100,"safeguards":[{"type":"dangerous_tool_use","classifier_context":"The user allows file edits in the project."}]} betas dangerous-tool-use-`) {
 			t.Fatalf("the run's environment: %s", log)
 		}
 		if strings.Contains(log, "apply_flag_settings") {
@@ -141,7 +141,7 @@ func TestClaudeTUIClientCacheKeepsItsOwn(t *testing.T) {
 		t.Fatalf("dropped %q", got)
 	}
 	for _, log := range h.runs() {
-		if !strings.Contains(log, "cache-disabled unset extra unset") {
+		if !strings.Contains(log, `cache-disabled unset extra {"max_tokens":100}`) {
 			t.Fatalf("an interactive run's caching: %s", log)
 		}
 	}

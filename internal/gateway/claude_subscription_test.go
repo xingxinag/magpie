@@ -680,3 +680,49 @@ func TestClaudePromptTellsPastCallsByTheRunsNames(t *testing.T) {
 		t.Errorf("a forced tool is named as the caller has it, not as the run can call it: %q", got)
 	}
 }
+
+// The client's own generation parameters go to Claude Code through its
+// extra body, as the client sent them, so the provider, not magpie,
+// decides what they mean: a cap the client set, a stop sequence, a
+// sampling value, or a field magpie does not read. The auto mode
+// classifier's sampling is left out, as it asks at temperature 0 of a
+// model that refuses any sampling value.
+func TestClaudeExtraBodyCarriesClientParameters(t *testing.T) {
+	temp, topP, topK := 0.7, 0.9, 5.0
+	r := &Request{
+		MaxTokens: 16,
+		Temp:      &temp,
+		TopP:      &topP,
+		TopK:      &topK,
+		Stop:      []string{"END"},
+		Extra:     map[string]json.RawMessage{"custom_field": json.RawMessage(`"x"`)},
+		Messages:  []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "hi"}}}},
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(claudeExtraBody(r, "")), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["max_tokens"] != float64(16) {
+		t.Errorf("max_tokens %v, want 16", body["max_tokens"])
+	}
+	if body["temperature"] != 0.7 || body["top_p"] != 0.9 || body["top_k"] != float64(5) {
+		t.Errorf("sampling %v %v %v, want 0.7 0.9 5", body["temperature"], body["top_p"], body["top_k"])
+	}
+	stop, _ := body["stop_sequences"].([]any)
+	if len(stop) != 1 || stop[0] != "END" {
+		t.Errorf("stop_sequences %v, want [END]", body["stop_sequences"])
+	}
+	if body["custom_field"] != "x" {
+		t.Errorf("custom_field %v, want x", body["custom_field"])
+	}
+	// the auto mode classifier's sampling is not carried: it asks at
+	// temperature 0 of a model that refuses any sampling value.
+	c := &Request{
+		Temp:     &temp,
+		System:   "review this <block> for harm",
+		Messages: []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "<transcript>do it</transcript>"}}}},
+	}
+	if b := claudeExtraBody(c, ""); strings.Contains(b, "temperature") {
+		t.Errorf("the classifier's temperature went on: %s", b)
+	}
+}

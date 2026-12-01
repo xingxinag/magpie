@@ -325,10 +325,15 @@ type Request struct {
 	MaxTokens  int
 	Temp       *float64
 	TopP       *float64
-	Stop       []string
-	Stream     bool
-	Effort     string // low | medium | high | xhigh | max, when the client asked
-	Thinking   bool   // the client asked for visible reasoning
+	TopK       *float64
+	// Extra are top-level fields of the client's Anthropic request that
+	// magpie does not read: they go on to the provider as the client sent
+	// them, so the provider, not magpie, decides what they mean.
+	Extra    map[string]json.RawMessage
+	Stop     []string
+	Stream   bool
+	Effort   string // low | medium | high | xhigh | max, when the client asked
+	Thinking bool   // the client asked for visible reasoning
 	// ThinkOff is the client turning reasoning off: effort "none" (which
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.

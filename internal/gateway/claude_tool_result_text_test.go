@@ -127,15 +127,25 @@ func continuing(t *testing.T, body string) (mcpToolResult, []string, []bool) {
 		sc := bufio.NewScanner(input)
 		for sc.Scan() {
 			var m struct {
-				Type    string `json:"type"`
-				UUID    string `json:"uuid"`
-				Message struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				UUID      string `json:"uuid"`
+				Message   struct {
 					Content []struct {
 						Text string `json:"text"`
 					} `json:"content"`
 				} `json:"message"`
 			}
-			if json.Unmarshal(sc.Bytes(), &m) != nil || m.Type != "user" {
+			if json.Unmarshal(sc.Bytes(), &m) != nil {
+				continue
+			}
+			// a control request is answered as Claude Code does, so the
+			// run's settings can be handed to it mid-turn.
+			if m.Type == "control_request" {
+				fmt.Fprintf(output, `{"type":"control_response","response":{"subtype":"success","request_id":%q}}`+"\n", m.RequestID)
+				continue
+			}
+			if m.Type != "user" {
 				continue
 			}
 			// a while to read it in, as Claude Code takes: results handed

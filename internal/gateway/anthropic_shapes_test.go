@@ -368,3 +368,21 @@ func TestSystemMessageKeptWhereTaken(t *testing.T) {
 		t.Errorf("system = %v, want none added", last["system"])
 	}
 }
+
+// A top_k the client sent, and a field magpie does not read, are kept on
+// the request so the provider, not magpie, decides what they mean.
+func TestParseAnthropicKeepsTopKAndUnknownFields(t *testing.T) {
+	r, err := parseAnthropic([]byte(`{"model":"claude-sonnet-5","max_tokens":16,"top_k":5,"custom_field":"x","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.TopK == nil || *r.TopK != 5 {
+		t.Errorf("top_k %v, want 5", r.TopK)
+	}
+	if r.Extra == nil || string(r.Extra["custom_field"]) != `"x"` {
+		t.Errorf("custom_field %v, want x", r.Extra)
+	}
+	if _, ok := r.Extra["model"]; ok {
+		t.Errorf("a field magpie reads is in Extra: %v", r.Extra)
+	}
+}

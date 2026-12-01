@@ -118,6 +118,7 @@ type aRequest struct {
 	MaxTokens     int      `json:"max_tokens"`
 	Temperature   *float64 `json:"temperature,omitempty"`
 	TopP          *float64 `json:"top_p,omitempty"`
+	TopK          *float64 `json:"top_k,omitempty"`
 	StopSequences []string `json:"stop_sequences,omitempty"`
 	Stream        bool     `json:"stream,omitempty"`
 	Thinking      *struct {
@@ -139,6 +140,11 @@ type aRequest struct {
 func parseAnthropic(body []byte) (*Request, error) {
 	return parseAnthropicRequest(body, false)
 }
+
+// anthropicKnown are the top-level fields of an Anthropic Messages request
+// that magpie reads; anything else in the body is carried on the Request
+// and sent to the provider as the client sent it.
+var anthropicKnown = []string{"model", "system", "cache_control", "messages", "tools", "tool_choice", "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking", "output_config", "metadata", "speed", "safeguards"}
 
 func parseAnthropicRequest(body []byte, clientMarks bool) (*Request, error) {
 	return readAnthropic(body, clientMarks, false)
@@ -165,12 +171,23 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 		return nil, fmt.Errorf("invalid request: %v", err)
 	}
 	r := &Request{Model: a.Model, System: stringOrText(a.System), MaxTokens: a.MaxTokens,
-		Temp: a.Temperature, TopP: a.TopP, Stop: a.StopSequences, Stream: a.Stream, Fast: a.Speed == "fast"}
+		Temp: a.Temperature, TopP: a.TopP, TopK: a.TopK, Stop: a.StopSequences, Stream: a.Stream, Fast: a.Speed == "fast"}
 	if len(a.System) > 0 {
 		r.systemRaw = []json.RawMessage{a.System}
 	}
 	if !facts {
 		r.askedTTL, r.bareTTL = askedCacheTTL(&a)
+	}
+	// fields the client sent that magpie does not read are carried on
+	// the request and sent to the provider as sent.
+	var raw map[string]json.RawMessage
+	if decode(body, &raw) == nil {
+		for _, k := range anthropicKnown {
+			delete(raw, k)
+		}
+		if len(raw) > 0 {
+			r.Extra = raw
+		}
 	}
 	if clientMarks {
 		var err error

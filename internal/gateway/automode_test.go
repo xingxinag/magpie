@@ -540,19 +540,30 @@ func TestAutoModeReviewTranslated(t *testing.T) {
 // the conversations' own runs out.
 func TestAutoModeClassifierOnTheClaudeBridge(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("a shell script stands in for Claude Code")
+		t.Skip("a Python script stands in for Claude Code")
 	}
 	dir := t.TempDir()
 	args := filepath.Join(dir, "args")
-	script := `#!/bin/sh
-echo "$@" >> '` + args + `'
-while read -r line; do
-  echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","model":"claude-sonnet-5","usage":{"input_tokens":1}}}}'
-  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<block>no"}}}'
-  echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}}'
-  echo '{"type":"stream_event","event":{"type":"message_stop"}}'
-  echo '{"type":"result","subtype":"success","is_error":false,"result":""}'
-done
+	// A Python script stands in for Claude Code: it answers magpie's
+	// control requests (the run's extra body arrives as one) and gives
+	// the classifier's verdict for a prompt.
+	script := `#!/usr/bin/env python3
+import json,sys
+with open('` + args + `','a') as f:
+ f.write(' '.join(sys.argv[1:])+'\n')
+for line in sys.stdin:
+ try:
+  x=json.loads(line)
+ except ValueError:
+  continue
+ if x.get('type')=='control_request':
+  print(json.dumps({'type':'control_response','response':{'request_id':x['request_id'],'subtype':'success'}}),flush=True)
+  continue
+ print(json.dumps({'type':'stream_event','event':{'type':'message_start','message':{'id':'m','model':'claude-sonnet-5','usage':{'input_tokens':1}}}}),flush=True)
+ print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'<block>no'}}}),flush=True)
+ print(json.dumps({'type':'stream_event','event':{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':3}}}),flush=True)
+ print(json.dumps({'type':'stream_event','event':{'type':'message_stop'}}),flush=True)
+ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':''}),flush=True)
 `
 	testenv.Program(t, filepath.Join(dir, "claude"), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -760,11 +771,12 @@ for line in sys.stdin:
 		if err := json.Unmarshal([]byte(parts[2]), &extra); err != nil {
 			t.Fatal(err)
 		}
-		expected := safeguardBody(nil)
+		// the run carries the request's own cap as well as its safeguards.
+		var guards json.RawMessage
 		if v := b["safeguards"]; v != nil {
-			raw, _ := json.Marshal(v)
-			expected = safeguardBody(raw)
+			guards, _ = json.Marshal(v)
 		}
+		expected := claudeExtraBody(&Request{MaxTokens: 64, Safeguards: guards}, "")
 		got, _ := json.Marshal(extra)
 		if string(got) != expected {
 			t.Fatalf("stale/modified context: %s != %s", got, expected)

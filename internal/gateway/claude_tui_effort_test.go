@@ -82,7 +82,7 @@ func TestClaudeTUIEffortChangeGoesOnInItsRun(t *testing.T) {
 	if len(starts) != 1 || !strings.Contains(starts[0], "--effort medium") {
 		t.Fatalf("started %d runs, want one at medium:\n%s", len(starts), strings.Join(starts, "\n"))
 	}
-	if len(sent) != 2 || sent[0] != `{}` || sent[1] != `{"effort":"high"}` {
+	if len(sent) != 2 || sent[0] != `{"max_tokens":100}` || sent[1] != `{"effort":"high","max_tokens":100}` {
 		t.Fatalf("the turns' requests were asked at %q, want Claude Code's own then high", sent)
 	}
 }

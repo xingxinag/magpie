@@ -230,6 +230,13 @@ type subscriptionRun struct {
 	settingsMu    sync.Mutex
 	safeguards    json.RawMessage
 	safeguardBeta string
+	// extraBody is the CLAUDE_CODE_EXTRA_BODY last sent to this run, so
+	// a turn whose own request asks for other fields sends it again.
+	extraBody string
+	// fields are the client's own generation fields from the run's first
+	// turn, kept for the run: a later turn that leaves them out does not
+	// drop them, and one that names others does not change them mid-run.
+	fields map[string]any
 	// guard is the file the interactive mode's tap reads its safeguards
 	// and effort from on each request (claudetui.GuardEnv); "" with none
 	guard       string
@@ -1343,24 +1350,41 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	if len(req.Safeguards) > 0 {
 		env = append(env, "ANTHROPIC_BETAS="+req.SafeguardBeta)
 	}
-	// The interactive mode's Claude Code reads CLAUDE_CODE_EXTRA_BODY from
-	// its own environment, which apply_flag_settings or a --settings file
-	// rewritten don't reach once it runs: the run is given the safeguards
-	// here, and a file (guard) its tap puts each later turn's in every
-	// request from (claudetui.GuardEnv, setSafeguards), with the effort a
-	// later turn asks (setTUIEffort): every run has the file, safeguards
-	// or not. A client's cache tail isn't added to Claude Code's own
-	// marks, which it keeps (clientCache.pasted).
+	// Claude Code reads CLAUDE_CODE_EXTRA_BODY from its own environment
+	// as it starts, so the run is given the client's own fields here and
+	// the first turn needs no control request for them. The interactive
+	// mode's tap can't be reached by apply_flag_settings or a --settings
+	// file rewritten once it runs, so it is given a file (guard) its tap
+	// puts each later turn's in every request from (claudetui.GuardEnv,
+	// setSafeguards), with the effort a later turn asks (setTUIEffort):
+	// every interactive run has the file, safeguards or not. A client's
+	// cache tail isn't added to Claude Code's own marks in the
+	// interactive mode, which it keeps (clientCache.pasted).
+	startTail := ""
+	if !tui {
+		startTail = req.cacheTail()
+	}
+	startBody := ""
 	guard := ""
 	if tui {
-		if len(req.Safeguards) > 0 {
-			env = append(env, "CLAUDE_CODE_EXTRA_BODY="+claudeExtraBody(startSafeguards(req.Safeguards), ""))
+		// The interactive run's safeguards are trimmed to what fits in
+		// the environment (startSafeguards); the guard file holds them
+		// whole, with the client's own fields, so the tap keeps them
+		// in every request after the first.
+		startBody = extraBodyWith(clientFields(req), startSafeguards(req.Safeguards), "")
+		if startBody != "{}" {
+			env = append(env, "CLAUDE_CODE_EXTRA_BODY="+startBody)
 		}
 		guard = filepath.Join(tmp, "guard.json")
-		if writeGuard(guard, guardBody(req.Safeguards, "")) == nil {
+		if writeGuard(guard, guardBody(clientFields(req), req.Safeguards, "")) == nil {
 			env = append(env, claudetui.GuardEnv+"="+guard)
 		} else {
 			guard = ""
+		}
+	} else {
+		startBody = claudeExtraBody(req, startTail)
+		if startBody != "{}" {
+			env = append(env, "CLAUDE_CODE_EXTRA_BODY="+startBody)
 		}
 	}
 	if tui && (!client || configDir != "") {
@@ -1405,7 +1429,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	}
 	cmd.Stdout, cmd.Stderr = stdoutW, stderrW
 
-	run := &subscriptionRun{bridge: b, token: token, model: model, cmd: cmd, tmp: tmp, schema: len(req.Format.schema()) > 0, pending: map[string]chan mcpToolResult{}, stdin: stdin, effort: req.Effort, sessions: sessions, started: time.Now()}
+	run := &subscriptionRun{bridge: b, token: token, model: model, cmd: cmd, tmp: tmp, schema: len(req.Format.schema()) > 0, pending: map[string]chan mcpToolResult{}, stdin: stdin, effort: req.Effort, sessions: sessions, started: time.Now(), extraBody: startBody, cacheTail: startTail, fields: clientFields(req)}
 	run.owner.Store(&owner)
 	run.names = bridgeNames(req.Tools)
 	run.safeguardBeta = req.SafeguardBeta
@@ -1415,10 +1439,10 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	run.tui = tui
 	run.unpasted = !tui && code == unpastedCode
 	run.cachePrefix = prefix
-	if tui {
-		run.safeguards = bytes.Clone(req.Safeguards)
-		run.guard = guard
-	}
+	// the run starts with the fields its environment gave it, so the
+	// first turn's setSafeguards finds nothing to send.
+	run.safeguards = bytes.Clone(req.Safeguards)
+	run.guard = guard
 	run.ownEffort = req.Effort
 	run.allowed = allowedTools(req)
 	if user, _ := ownerAccount(owner); user != "" {
@@ -1723,16 +1747,7 @@ func ClaudeModeNow() ClaudeMode {
 
 // safeguardBody is the safety-only form of the run's extra body.
 func safeguardBody(raw json.RawMessage) string {
-	return claudeExtraBody(raw, "")
-}
-
-// claudeExtraBody passes the safety field and opted-in cache tail through
-// EXTRA_BODY. It leaves the CLI's own beta headers intact.
-func claudeExtraBody(raw json.RawMessage, tail string) string {
 	body := map[string]any{}
-	if tail != "" {
-		body["cache_control"] = cacheMark(tail)
-	}
 	if len(raw) > 0 {
 		body["safeguards"] = raw
 	}
@@ -1754,13 +1769,85 @@ const startValueMax = claudetui.StartValueMax
 // 2.1.316), marking the requests the tap puts them in. A Claude Code
 // the helper gives no tap sends the stand-in.
 func startSafeguards(raw json.RawMessage) json.RawMessage {
-	if len(claudeExtraBody(raw, "")) <= startValueMax {
+	if len(extraBodyWith(nil, raw, "")) <= startValueMax {
 		return raw
 	}
-	if kept := safeguardsKept(raw); len(claudeExtraBody(kept, "")) <= startValueMax {
+	if kept := safeguardsKept(raw); len(extraBodyWith(nil, kept, "")) <= startValueMax {
 		return kept
 	}
 	return json.RawMessage("[]")
+}
+
+// clientFields are the client's own generation fields of a request, as
+// it sent them: a cap, a sampling value, a stop sequence, or a field
+// magpie does not read. The auto mode classifier's sampling is left out,
+// as it asks at temperature 0 of a model that refuses any sampling value,
+// and magpie asks for it without (samplingAsTaken).
+func clientFields(req *Request) map[string]any {
+	if req == nil {
+		return nil
+	}
+	fields := map[string]any{}
+	if req.MaxTokens > 0 {
+		fields["max_tokens"] = req.MaxTokens
+	}
+	if !autoModeClassifier(req) {
+		if req.Temp != nil {
+			fields["temperature"] = *req.Temp
+		}
+		if req.TopP != nil {
+			fields["top_p"] = *req.TopP
+		}
+		if req.TopK != nil {
+			fields["top_k"] = *req.TopK
+		}
+	}
+	if len(req.Stop) > 0 {
+		fields["stop_sequences"] = req.Stop
+	}
+	for k, v := range req.Extra {
+		if _, ok := fields[k]; !ok {
+			fields[k] = v
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+// extraBodyWith is the extra body from a run's kept generation fields,
+// this turn's safeguards, and its cache tail.
+func extraBodyWith(fields map[string]any, safeguards json.RawMessage, tail string) string {
+	body := map[string]any{}
+	if tail != "" {
+		body["cache_control"] = cacheMark(tail)
+	}
+	if len(safeguards) > 0 {
+		body["safeguards"] = safeguards
+	}
+	for k, v := range fields {
+		if _, ok := body[k]; !ok {
+			body[k] = v
+		}
+	}
+	b, _ := json.Marshal(body)
+	return string(b)
+}
+
+// claudeExtraBody is the extra request fields for a Claude Code run: what
+// the client's own request asked of the provider, as it sent it, so the
+// provider, not magpie, decides what it means. Claude Code merges this
+// JSON into the Messages request it makes. A cap the client set, a stop
+// sequence, a sampling value, or a field magpie does not read all go on;
+// the auto mode classifier's sampling is left out, as it asks at
+// temperature 0 of a model that refuses any sampling value, and magpie
+// asks for it without (samplingAsTaken).
+func claudeExtraBody(req *Request, tail string) string {
+	if req == nil {
+		return extraBodyWith(nil, nil, tail)
+	}
+	return extraBodyWith(clientFields(req), req.Safeguards, tail)
 }
 
 // safeguardVaries is what Claude Code's classifier context carries that
@@ -1823,7 +1910,16 @@ func (r *subscriptionRun) setSafeguards(req *Request) error {
 	if r.clientMarks != (req.clientCache != nil) || !r.cachePrefix.accepts(tail) {
 		return errors.New("client cache marks changed; restart Claude Code")
 	}
-	if r.cacheTail == tail && bytes.Equal(r.safeguards, req.Safeguards) && (len(req.Safeguards) == 0 || r.safeguardBeta == req.SafeguardBeta) {
+	// the run keeps its first turn's generation fields: a later turn
+	// that leaves them out does not drop them, and one that names others
+	// does not change them mid-run. A run made without them (a test's)
+	// takes this turn's.
+	fields := r.fields
+	if fields == nil {
+		fields = clientFields(req)
+	}
+	body := extraBodyWith(fields, req.Safeguards, tail)
+	if r.cacheTail == tail && bytes.Equal(r.safeguards, req.Safeguards) && r.extraBody == body && (len(req.Safeguards) == 0 || r.safeguardBeta == req.SafeguardBeta) {
 		return nil
 	}
 	if len(req.Safeguards) > 0 && r.safeguardBeta != req.SafeguardBeta {
@@ -1840,6 +1936,7 @@ func (r *subscriptionRun) setSafeguards(req *Request) error {
 				return fmt.Errorf("the turn's safeguards could not be handed to Claude Code (%v); restart it", err)
 			}
 			r.safeguards = bytes.Clone(req.Safeguards)
+			r.extraBody = body
 			return nil
 		}
 		// A Claude Code without the tap read them as it started
@@ -1856,11 +1953,25 @@ func (r *subscriptionRun) setSafeguards(req *Request) error {
 		}
 		return errors.New("safeguards changed; restart Claude Code's interactive mode")
 	}
-	err := r.cliControl(map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{
-		"env": map[string]string{"CLAUDE_CODE_EXTRA_BODY": claudeExtraBody(req.Safeguards, tail)}}})
+	err := error(nil)
+	r.mu.Lock()
+	stdin := r.stdin
+	r.mu.Unlock()
+	if stdin == nil {
+		// no process to hand it to (a run whose Claude Code ended, or
+		// one made without one): the run goes on with what it has, and
+		// the turn that needs it live will end it.
+		r.cacheTail = tail
+		r.safeguards = bytes.Clone(req.Safeguards)
+		r.extraBody = body
+		return nil
+	}
+	err = r.cliControl(map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{
+		"env": map[string]string{"CLAUDE_CODE_EXTRA_BODY": body}}})
 	if err == nil {
 		r.cacheTail = tail
 		r.safeguards = bytes.Clone(req.Safeguards)
+		r.extraBody = body
 	}
 	return err
 }
@@ -1879,8 +1990,13 @@ func (r *subscriptionRun) guardLive() bool {
 // send (claudeExtraBody: its safeguards), and effort beside it, the level
 // the tap asks each main request at in Claude Code's place, "" for the
 // one Claude Code started at.
-func guardBody(safeguards json.RawMessage, effort string) string {
+func guardBody(fields map[string]any, safeguards json.RawMessage, effort string) string {
 	body := map[string]any{}
+	for k, v := range fields {
+		if _, ok := body[k]; !ok {
+			body[k] = v
+		}
+	}
 	if len(safeguards) > 0 {
 		body["safeguards"] = safeguards
 	}
@@ -1897,7 +2013,7 @@ func (r *subscriptionRun) tellGuard(safeguards json.RawMessage, effort string) e
 	if effort == r.ownEffort {
 		effort = ""
 	}
-	return writeGuard(r.guard, guardBody(safeguards, effort))
+	return writeGuard(r.guard, guardBody(r.fields, safeguards, effort))
 }
 
 // writeGuard replaces the guard file with body whole: the tap reads it as
@@ -7242,11 +7358,12 @@ func (r *subscriptionRun) tell(line []byte) error {
 	// input still takes a write, which no one will read
 	r.mu.Lock()
 	killed := r.killed
+	stdin := r.stdin
 	r.mu.Unlock()
-	if killed {
+	if killed || stdin == nil {
 		return r.whyEnded()
 	}
-	_, err := r.stdin.Write(append(line, '\n'))
+	_, err := stdin.Write(append(line, '\n'))
 	if err == nil {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -70,6 +71,13 @@ func (h *remapHarness) says(run *subscriptionRun, text string) {
 func (h *remapHarness) start(_ context.Context, req *Request) (*subscriptionRun, <-chan Event, error) {
 	h.mu.Lock()
 	run := &subscriptionRun{bridge: h.b, token: "run" + strconv.Itoa(len(h.started)), model: "claude-sonnet-5", pending: map[string]chan mcpToolResult{}}
+	// the run starts with the fields its first request asked for, as a
+	// run from startRun does (its environment): a next turn with the
+	// same asks sends nothing for them.
+	run.extraBody = claudeExtraBody(req, req.cacheTail())
+	run.cacheTail = req.cacheTail()
+	run.fields = clientFields(req)
+	run.safeguards = bytes.Clone(req.Safeguards)
 	h.started = append(h.started, run)
 	h.mu.Unlock()
 	h.b.mu.Lock()

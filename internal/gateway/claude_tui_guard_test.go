@@ -169,7 +169,7 @@ func TestClaudeTUIToolLoopCarriesEachBatchsSafeguards(t *testing.T) {
 	text := ""
 	for n := 0; n <= 3; n++ {
 		g := guardsAt(n, "")
-		sent = append(sent, claudeExtraBody(json.RawMessage(g), ""))
+		sent = append(sent, claudeExtraBody(&Request{Safeguards: json.RawMessage(g), MaxTokens: 100}, ""))
 		var id string
 		id, text = guardTurn(t, s, conv, g)
 		if n == 3 {

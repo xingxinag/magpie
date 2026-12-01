@@ -109,7 +109,7 @@ func TestClaudeClientCachePrompt(t *testing.T) {
 			var body struct {
 				CacheControl map[string]string `json:"cache_control"`
 			}
-			_ = json.Unmarshal([]byte(claudeExtraBody(nil, r.cacheTail())), &body)
+			_ = json.Unmarshal([]byte(claudeExtraBody(r, r.cacheTail())), &body)
 			if body.CacheControl["ttl"] != want {
 				t.Fatalf("request tail: %+v", body)
 			}
@@ -214,7 +214,9 @@ func cacheAsk(t *testing.T, h *resumeHarness, fields, messages, mode string) *ht
 }
 
 func TestClaudeClientCacheRunningTailAndDrops(t *testing.T) {
-	h := newScriptHarness(t, "ok", `echo "cache-disabled ${DISABLE_PROMPT_CACHING-unset}" >> $log`)
+	// the run starts with its first tail in its environment, and later
+	// tails reach it as control updates: the log carries both.
+	h := newScriptHarness(t, "ok", `echo "cache-disabled ${DISABLE_PROMPT_CACHING-unset}" >> $log; echo "extra $CLAUDE_CODE_EXTRA_BODY" >> $log`)
 	system := `"system":[{"type":"text","text":"shared","cache_control":{"type":"ephemeral","ttl":"1h"}}],`
 	tool := `"tools":[{"name":"read","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}],`
 	tail := func(ttl string) string { return `"cache_control":{"type":"ephemeral","ttl":"` + ttl + `"},` }
@@ -245,6 +247,16 @@ func TestClaudeClientCacheRunningTailAndDrops(t *testing.T) {
 		}
 		var tails []string
 		for _, line := range strings.Split(log, "\n") {
+			// the first tail arrives in the run's environment, the
+			// rest as control updates.
+			if raw, ok := strings.CutPrefix(line, "extra "); ok {
+				var body struct {
+					CacheControl map[string]string `json:"cache_control"`
+				}
+				_ = json.Unmarshal([]byte(raw), &body)
+				tails = append(tails, body.CacheControl["ttl"])
+				continue
+			}
 			if !strings.HasPrefix(line, "control ") {
 				continue
 			}
