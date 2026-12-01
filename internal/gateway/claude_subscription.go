@@ -6383,11 +6383,23 @@ func renderCachedParts(blocks []map[string]any, text *strings.Builder, parts []P
 		case File:
 			text.WriteString(attachmentText(p))
 		case Thinking:
-			// A reply's thinking (and redacted_thinking) is never told as
+			// A reply's thinking is told as a structured block, not as
 			// words: written as the assistant's text in the history, it
 			// reached the model as earlier reasoning pasted into a user
 			// message, which Anthropic refused as reasoning extraction,
-			// and every run started anew after that told it again (#6623)
+			// and every run started anew after that told it again (#6623).
+			// As a block it carries its signature, so a client's thinking
+			// goes back to the model as its own instead of being dropped.
+			if p.sealedBy(sealAnthropic) {
+				var sealed map[string]any
+				if json.Unmarshal(p.Sealed, &sealed) == nil {
+					blocks = flushText(blocks, text)
+					blocks = append(blocks, sealed)
+				}
+			} else if p.Text != "" || p.Signature != "" {
+				blocks = flushText(blocks, text)
+				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": p.Text, "signature": p.Signature})
+			}
 		case ToolCall:
 			name := p.Name
 			if offered[name] {
@@ -6417,6 +6429,16 @@ func renderCachedParts(blocks []map[string]any, text *strings.Builder, parts []P
 				blocks[len(blocks)-1]["cache_control"] = cacheMark(p.cache)
 			}
 		}
+	}
+	return blocks
+}
+
+// flushText closes the text accumulated so far as a text block, so a
+// structured block (an image, a thinking block) can follow it.
+func flushText(blocks []map[string]any, text *strings.Builder) []map[string]any {
+	if text.Len() > 0 {
+		blocks = append(blocks, map[string]any{"type": "text", "text": text.String()})
+		text.Reset()
 	}
 	return blocks
 }

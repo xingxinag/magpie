@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,11 +9,13 @@ import (
 )
 
 // A conversation told to a Claude Code run in words leaves the replies'
-// thinking out. Written into the history as the assistant's text, earlier
-// thinking reached the model as words in a user message, which Anthropic
-// refused as reasoning extraction, and every run started anew after the
-// refusal told it again (#6623; solllin on X). The words, tool calls and
-// tool results stay.
+// thinking out of the words. Written into the history as the assistant's
+// text, earlier thinking reached the model as words in a user message,
+// which Anthropic refused as reasoning extraction, and every run started
+// anew after the refusal told it again (#6623; solllin on X). The words,
+// tool calls and tool results stay. The thinking itself goes on as a
+// structured block, with its signature, so a client's thinking reaches
+// the model as its own instead of being dropped.
 func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 	const secret = "PRIVATE-CHAIN-OF-THOUGHT-6623"
 	const sealed = "U0VBTEVELVJFREFDVEVELTY2MjM="
@@ -44,6 +47,30 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 			}
 		}
 	}
+	// the thinking goes on as structured blocks, with their signatures,
+	// not as words: a block of type thinking carrying sig, and the
+	// redacted block carrying the sealed data.
+	hasThinking := func(t *testing.T, blocks []map[string]any, sigs ...string) {
+		t.Helper()
+		got := map[string]bool{}
+		for _, b := range blocks {
+			if b["type"] == "thinking" {
+				if s, _ := b["signature"].(string); s != "" {
+					got[s] = true
+				}
+			}
+			if b["type"] == "redacted_thinking" {
+				if s, _ := b["data"].(string); s != "" {
+					got[s] = true
+				}
+			}
+		}
+		for _, sig := range sigs {
+			if !got[sig] {
+				t.Fatalf("the prompt lost the thinking block %q in %v", sig, blocks)
+			}
+		}
+	}
 	for _, marks := range []bool{false, true} {
 		req := clientCacheRequest(t, fields, conv)
 		if !marks {
@@ -54,12 +81,15 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, told(t, blocks), "fix the bug", "reading the file", "[tool call", "call_1", "package a", "fixed it", "now add a test")
+		hasThinking(t, blocks, "sig1", sealed, "sig2")
 	}
 
 	// the messages since a reply, told to a run that has the conversation
 	// (the -p run's next message, and the interactive run's typed turn)
 	req := clientCacheRequest(t, fields, conv)
-	check(t, told(t, renderClaudeTurn(req.Messages[1:], req.Tools)), "reading the file", "[tool call", "package a", "fixed it", "now add a test")
+	turn := renderClaudeTurn(req.Messages[1:], req.Tools)
+	check(t, told(t, turn), "reading the file", "[tool call", "package a", "fixed it", "now add a test")
+	hasThinking(t, turn, "sig2")
 
 	// the transcript a new interactive run resumes
 	dir := t.TempDir()
@@ -75,5 +105,55 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(t, string(b), "fix the bug", "reading the file", "package a", "fixed it", "now add a test", "added")
+	// the transcript's words carry no thinking, but its blocks do: parse
+	// the user line's content and check the two separately. The reply's
+	// own words live in the assistant line after it.
+	var user struct {
+		Message struct {
+			Content []map[string]any `json:"content"`
+		} `json:"message"`
+	}
+	var words strings.Builder
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var row struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content any `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if row.Type == "user" {
+			if err := json.Unmarshal([]byte(line), &user); err != nil {
+				t.Fatal(err)
+			}
+			for _, blk := range user.Message.Content {
+				if s, _ := blk["text"].(string); s != "" {
+					words.WriteString(s)
+					words.WriteString("\n")
+				}
+			}
+		}
+		if row.Type == "assistant" {
+			if s, _ := row.Message.Content.(string); s != "" {
+				words.WriteString(s)
+				words.WriteString("\n")
+			} else if arr, ok := row.Message.Content.([]any); ok {
+				for _, blk := range arr {
+					if m, ok := blk.(map[string]any); ok {
+						if s, _ := m["text"].(string); s != "" {
+							words.WriteString(s)
+							words.WriteString("\n")
+						}
+					}
+				}
+			}
+		}
+	}
+	check(t, words.String(), "fix the bug", "reading the file", "package a", "fixed it", "now add a test", "added")
+	// the user line holds the conversation before the reply: sig1, the
+	// sealed block and sig2. sig3 is the reply's own thinking, in the
+	// assistant line after it, not here.
+	hasThinking(t, user.Message.Content, "sig1", sealed, "sig2")
 }
