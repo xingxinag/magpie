@@ -5781,6 +5781,12 @@ func claudeHistoryMessages(ms []Message) []map[string]any {
 		for _, p := range m.Parts {
 			switch p.Kind {
 			case Thinking:
+				// Anthropic takes thinking blocks only in assistant
+				// messages; one in a user message is a 400, so a
+				// user message's thinking is left out here.
+				if m.Role != "assistant" {
+					continue
+				}
 				if p.sealedBy(sealAnthropic) {
 					var sealed map[string]any
 					if json.Unmarshal(p.Sealed, &sealed) == nil {
@@ -6458,23 +6464,14 @@ func renderCachedParts(blocks []map[string]any, text *strings.Builder, parts []P
 		case File:
 			text.WriteString(attachmentText(p))
 		case Thinking:
-			// A reply's thinking is told as a structured block, not as
-			// words: written as the assistant's text in the history, it
-			// reached the model as earlier reasoning pasted into a user
-			// message, which Anthropic refused as reasoning extraction,
-			// and every run started anew after that told it again (#6623).
-			// As a block it carries its signature, so a client's thinking
-			// goes back to the model as its own instead of being dropped.
-			if p.sealedBy(sealAnthropic) {
-				var sealed map[string]any
-				if json.Unmarshal(p.Sealed, &sealed) == nil {
-					blocks = flushText(blocks, text)
-					blocks = append(blocks, sealed)
-				}
-			} else if p.Text != "" || p.Signature != "" {
-				blocks = flushText(blocks, text)
-				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": p.Text, "signature": p.Signature})
-			}
+			// A reply's thinking is never told here: this prompt is a
+			// user message, and a thinking block in a user message is a
+			// 400 from Anthropic ("thinking blocks may only be in
+			// assistant messages"). The thinking rides instead in the
+			// run's messages field (claudeHistoryMessages), as assistant
+			// content, where its signature is checked. Written as words
+			// it would also be refused as reasoning extraction (#6623).
+			continue
 		case ToolCall:
 			name := p.Name
 			if offered[name] {

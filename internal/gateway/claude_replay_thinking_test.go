@@ -71,6 +71,19 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 			}
 		}
 	}
+	// the prompt is a user message, and a thinking block in a user message
+	// is a 400 from Anthropic ("thinking blocks may only be in assistant
+	// messages"), so the prompt carries no thinking blocks at all: they
+	// ride in the run's messages field (claudeHistoryMessages), as
+	// assistant content. The words carry none either (#6623).
+	noThinking := func(t *testing.T, blocks []map[string]any) {
+		t.Helper()
+		for _, b := range blocks {
+			if b["type"] == "thinking" || b["type"] == "redacted_thinking" {
+				t.Fatalf("the prompt kept a thinking block in %v", blocks)
+			}
+		}
+	}
 	for _, marks := range []bool{false, true} {
 		req := clientCacheRequest(t, fields, conv)
 		if !marks {
@@ -81,7 +94,7 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, told(t, blocks), "fix the bug", "reading the file", "[tool call", "call_1", "package a", "fixed it", "now add a test")
-		hasThinking(t, blocks, "sig1", sealed, "sig2")
+		noThinking(t, blocks)
 	}
 
 	// the messages since a reply, told to a run that has the conversation
@@ -89,7 +102,7 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 	req := clientCacheRequest(t, fields, conv)
 	turn := renderClaudeTurn(req.Messages[1:], req.Tools)
 	check(t, told(t, turn), "reading the file", "[tool call", "package a", "fixed it", "now add a test")
-	hasThinking(t, turn, "sig2")
+	noThinking(t, turn)
 
 	// the transcript a new interactive run resumes
 	dir := t.TempDir()
@@ -154,9 +167,11 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 		}
 	}
 	check(t, words.String(), "fix the bug", "reading the file", "package a", "fixed it", "now add a test", "added")
-	// the user line holds the conversation before the reply: sig1, the
-	// sealed block and sig2. The reply's own thinking rides in the
-	// assistant line after it, as a thinking block with its signature.
-	hasThinking(t, user.Message.Content, "sig1", sealed, "sig2")
+	// the user line holds the conversation before the reply, as a user
+	// message: it carries no thinking blocks, or Anthropic refuses the
+	// resumed run's first message as a 400. The reply's own thinking
+	// rides in the assistant line after it, as a thinking block with its
+	// signature.
+	noThinking(t, user.Message.Content)
 	hasThinking(t, assistantBlocks, "sig3")
 }
