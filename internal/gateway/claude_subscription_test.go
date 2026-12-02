@@ -727,6 +727,34 @@ func TestClaudeExtraBodyCarriesClientParameters(t *testing.T) {
 	}
 }
 
+// The conversation handed to Claude Code as structured messages carries
+// a reply's thinking blocks, with their signatures, as assistant content:
+// a thinking block buried in a user message's transcript is dropped, so a
+// signature the caller tampered with drew no refusal.
+func TestClaudeHistoryMessagesCarriesThinking(t *testing.T) {
+	msgs := claudeHistoryMessages([]Message{
+		{Role: "user", Parts: []Part{{Kind: Text, Text: "Say hello."}}},
+		{Role: "assistant", Parts: []Part{
+			{Kind: Thinking, Text: "The user wants a greeting.", Signature: "sig-1"},
+			{Kind: Text, Text: "Hello!"},
+		}},
+		{Role: "user", Parts: []Part{{Kind: Text, Text: "What is 2+2?"}}},
+	})
+	if len(msgs) != 3 {
+		t.Fatalf("claudeHistoryMessages = %d messages, want 3", len(msgs))
+	}
+	assistant, _ := msgs[1]["content"].([]map[string]any)
+	if len(assistant) != 2 {
+		t.Fatalf("assistant content = %d blocks, want 2", len(assistant))
+	}
+	if assistant[0]["type"] != "thinking" || assistant[0]["signature"] != "sig-1" || assistant[0]["thinking"] != "The user wants a greeting." {
+		t.Errorf("assistant thinking block = %v, want thinking with sig-1", assistant[0])
+	}
+	if assistant[1]["type"] != "text" || assistant[1]["text"] != "Hello!" {
+		t.Errorf("assistant text block = %v, want Hello!", assistant[1])
+	}
+}
+
 // A caller's anthropic-beta values reach Claude Code as ANTHROPIC_BETAS,
 // with the safeguard beta when safeguards are set, deduped. Without the
 // carry, a beta the caller asked for (thinking-binding-controls-2026-08-01)

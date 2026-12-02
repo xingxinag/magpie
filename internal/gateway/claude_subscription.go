@@ -1552,7 +1552,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		run.inherit(lines, seq)
 		run.mu.Unlock()
 	}
-	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": prompt}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": prompt}, "messages": claudeHistoryMessages(req.Messages)})
 	if err := run.tell(line); err != nil {
 		run.abort()
 		return nil, nil, err
@@ -5759,6 +5759,56 @@ func (u cliUsage) gateway() Usage {
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0
 		out.CacheWrite = max(out.CacheWrite, c.Ephemeral5m+c.Ephemeral1h)
 		out.CacheWrite1h = c.Ephemeral1h
+	}
+	return out
+}
+
+// claudeHistoryMessages is a conversation as the Anthropic messages API
+// writes it: each message with its role and its content blocks, a reply's
+// thinking blocks carrying their signatures (or sealed, as Anthropic wrote
+// them). kin-kernel (vm2api) hands the CLI its conversation this way, in
+// its stdin frame's messages, instead of only as a flat transcript: the
+// CLI takes a thinking block from a structured assistant message and
+// sends it on to Anthropic, where its signature is checked, while one
+// buried in a user message's transcript is dropped.
+func claudeHistoryMessages(ms []Message) []map[string]any {
+	var out []map[string]any
+	for _, m := range ms {
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		var blocks []map[string]any
+		for _, p := range m.Parts {
+			switch p.Kind {
+			case Thinking:
+				if p.sealedBy(sealAnthropic) {
+					var sealed map[string]any
+					if json.Unmarshal(p.Sealed, &sealed) == nil {
+						blocks = append(blocks, sealed)
+					}
+				} else if p.Text != "" || p.Signature != "" {
+					blocks = append(blocks, map[string]any{"type": "thinking", "thinking": p.Text, "signature": p.Signature})
+				}
+			case Text:
+				if p.Text != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+				}
+			case ToolCall:
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": p.ID, "name": p.Name, "input": p.Args})
+			case ToolResult:
+				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": p.ID, "content": p.Text})
+			case Image:
+				src := map[string]any{"type": "base64", "media_type": p.MediaType, "data": p.Data}
+				if p.URL != "" {
+					src = map[string]any{"type": "url", "url": p.URL}
+				}
+				blocks = append(blocks, map[string]any{"type": "image", "source": src})
+			}
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		out = append(out, map[string]any{"role": m.Role, "content": blocks})
 	}
 	return out
 }
