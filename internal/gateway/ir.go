@@ -428,6 +428,9 @@ type Request struct {
 	// Safeguards are the caller's safety context, opaque to the gateway.
 	Safeguards    json.RawMessage
 	SafeguardBeta string
+	// Betas are the anthropic-beta values the caller asked for (askedBetas),
+	// carried to Claude Code so they reach Anthropic as the caller's own.
+	Betas []string
 	// Format is the shape the client asked the answer in (structured
 	// output: format.go), nil for plain text. Text, a Responses client's,
 	// holds it no more: it is asked for again in the upstream's own words.

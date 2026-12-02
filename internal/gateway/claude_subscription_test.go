@@ -726,3 +726,36 @@ func TestClaudeExtraBodyCarriesClientParameters(t *testing.T) {
 		t.Errorf("the classifier's temperature went on: %s", b)
 	}
 }
+
+// A caller's anthropic-beta values reach Claude Code as ANTHROPIC_BETAS,
+// with the safeguard beta when safeguards are set, deduped. Without the
+// carry, a beta the caller asked for (thinking-binding-controls-2026-08-01)
+// never reached Anthropic: the bridge only ever sent the safeguard beta.
+func TestClaudeBridgeRunBetasCarriesClientBetas(t *testing.T) {
+	if got := runBetas(&Request{Betas: []string{"thinking-binding-controls-2026-08-01"}}); got != "thinking-binding-controls-2026-08-01" {
+		t.Errorf("runBetas = %q, want the caller's beta", got)
+	}
+	if got := runBetas(&Request{Betas: []string{"thinking-binding-controls-2026-08-01"}, Safeguards: json.RawMessage(`[{"context":"x"}]`), SafeguardBeta: "dangerous-tool-use-2026-09-03"}); got != "thinking-binding-controls-2026-08-01,dangerous-tool-use-2026-09-03" {
+		t.Errorf("runBetas = %q, want the caller's beta and the safeguard beta", got)
+	}
+	if got := runBetas(&Request{Betas: []string{"a", "a", "b"}, Safeguards: json.RawMessage(`[{"context":"x"}]`), SafeguardBeta: "b"}); got != "a,b" {
+		t.Errorf("runBetas = %q, want deduped a,b", got)
+	}
+	if got := runBetas(&Request{}); got != "" {
+		t.Errorf("runBetas = %q, want empty", got)
+	}
+}
+
+// A turn asking for other betas than the run started with restarts it:
+// ANTHROPIC_BETAS is read when Claude Code starts, and reads no more.
+func TestClaudeBridgeBetasChangeRestartsRun(t *testing.T) {
+	run := &subscriptionRun{betas: "thinking-binding-controls-2026-08-01"}
+	req := &Request{Messages: []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "hi"}}}}}
+	if err := run.setSafeguards(req); err == nil || !strings.Contains(err.Error(), "betas changed") {
+		t.Errorf("setSafeguards = %v, want a betas-changed restart", err)
+	}
+	same := &Request{Betas: []string{"thinking-binding-controls-2026-08-01"}, Messages: []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "hi"}}}}}
+	if err := run.setSafeguards(same); err != nil {
+		t.Errorf("setSafeguards with the same betas = %v, want nil", err)
+	}
+}

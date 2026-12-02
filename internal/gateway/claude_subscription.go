@@ -230,6 +230,10 @@ type subscriptionRun struct {
 	settingsMu    sync.Mutex
 	safeguards    json.RawMessage
 	safeguardBeta string
+	// betas is the ANTHROPIC_BETAS this run started with (runBetas), so
+	// a turn asking for others restarts it: the variable is read when
+	// Claude Code starts, and reads no more.
+	betas string
 	// extraBody is the CLAUDE_CODE_EXTRA_BODY last sent to this run, so
 	// a turn whose own request asks for other fields sends it again.
 	extraBody string
@@ -1347,8 +1351,8 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		// its own (clientCache.pasted)
 		env = append(env, "DISABLE_PROMPT_CACHING=1")
 	}
-	if len(req.Safeguards) > 0 {
-		env = append(env, "ANTHROPIC_BETAS="+req.SafeguardBeta)
+	if betas := runBetas(req); betas != "" {
+		env = append(env, "ANTHROPIC_BETAS="+betas)
 	}
 	// Claude Code reads CLAUDE_CODE_EXTRA_BODY from its own environment
 	// as it starts, so the run is given the client's own fields here and
@@ -1433,6 +1437,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	run.owner.Store(&owner)
 	run.names = bridgeNames(req.Tools)
 	run.safeguardBeta = req.SafeguardBeta
+	run.betas = runBetas(req)
 	run.clientMarks = req.clientCache != nil
 	run.lean = req.leanPrompt
 	run.appended = req.appendPrompt
@@ -1783,6 +1788,23 @@ func startSafeguards(raw json.RawMessage) json.RawMessage {
 // magpie does not read. The auto mode classifier's sampling is left out,
 // as it asks at temperature 0 of a model that refuses any sampling value,
 // and magpie asks for it without (samplingAsTaken).
+// runBetas is the ANTHROPIC_BETAS for a run: the caller's betas, with the
+// safeguard beta (dangerous-tool-use-*) when safeguards are set, deduped
+// in the order asked. Claude Code reads ANTHROPIC_BETAS from its
+// environment and sends those betas to Anthropic.
+func runBetas(req *Request) string {
+	var out []string
+	for _, b := range req.Betas {
+		if b != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	if len(req.Safeguards) > 0 && req.SafeguardBeta != "" && !slices.Contains(out, req.SafeguardBeta) {
+		out = append(out, req.SafeguardBeta)
+	}
+	return strings.Join(out, ",")
+}
+
 func clientFields(req *Request) map[string]any {
 	if req == nil {
 		return nil
@@ -1919,11 +1941,14 @@ func (r *subscriptionRun) setSafeguards(req *Request) error {
 		fields = clientFields(req)
 	}
 	body := extraBodyWith(fields, req.Safeguards, tail)
-	if r.cacheTail == tail && bytes.Equal(r.safeguards, req.Safeguards) && r.extraBody == body && (len(req.Safeguards) == 0 || r.safeguardBeta == req.SafeguardBeta) {
+	if r.cacheTail == tail && bytes.Equal(r.safeguards, req.Safeguards) && r.extraBody == body && r.betas == runBetas(req) && (len(req.Safeguards) == 0 || r.safeguardBeta == req.SafeguardBeta) {
 		return nil
 	}
 	if len(req.Safeguards) > 0 && r.safeguardBeta != req.SafeguardBeta {
 		return errors.New("safety beta changed; restart Claude Code")
+	}
+	if r.betas != runBetas(req) {
+		return errors.New("betas changed; restart Claude Code")
 	}
 	if r.tui {
 		// Its tap puts the guard file's safeguards in each request it
@@ -8080,6 +8105,10 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 			}
 		}
 	}
+	// the caller's betas go to Claude Code as its own (runBetas), so a
+	// beta it asked for (thinking-binding-controls-2026-08-01) reaches
+	// Anthropic instead of being left at the gateway.
+	req.Betas = askedBetas(r.Header)
 	// a turn whose agent's system prompt Anthropic refused in the
 	// interactive mode as a third-party app's runs as claude -p, which is
 	// served it: asked again after the refusal, or of a prompt refused
