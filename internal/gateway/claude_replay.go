@@ -79,7 +79,7 @@ func replaySession(dirs []string, work, model string, req *Request) *savedSessio
 		"type":          "message",
 		"role":          "assistant",
 		"model":         model,
-		"content":       []map[string]any{{"type": "text", "text": reply}},
+		"content":       replyBlocks(req.Messages[split-1]),
 		"stop_reason":   "end_turn",
 		"stop_sequence": nil,
 		"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
@@ -112,4 +112,31 @@ func replyWords(m Message) string {
 		}
 	}
 	return strings.Join(words, "\n\n")
+}
+
+// replyBlocks is a reply's content as a resumed run's session writes it:
+// its thinking blocks, with their signatures (or sealed, as Anthropic
+// wrote them), before its words. A reply told to a resumed run without
+// its thinking reached Anthropic with the thinking left out, so a
+// signature the caller tampered with drew no refusal.
+func replyBlocks(m Message) []map[string]any {
+	var blocks []map[string]any
+	for _, p := range m.Parts {
+		switch p.Kind {
+		case Thinking:
+			if p.sealedBy(sealAnthropic) {
+				var sealed map[string]any
+				if json.Unmarshal(p.Sealed, &sealed) == nil {
+					blocks = append(blocks, sealed)
+				}
+			} else if p.Text != "" || p.Signature != "" {
+				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": p.Text, "signature": p.Signature})
+			}
+		case Text:
+			if strings.TrimSpace(p.Text) != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+			}
+		}
+	}
+	return blocks
 }

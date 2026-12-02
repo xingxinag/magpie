@@ -113,6 +113,7 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 			Content []map[string]any `json:"content"`
 		} `json:"message"`
 	}
+	var assistantBlocks []map[string]any
 	var words strings.Builder
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		var row struct {
@@ -142,6 +143,7 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 			} else if arr, ok := row.Message.Content.([]any); ok {
 				for _, blk := range arr {
 					if m, ok := blk.(map[string]any); ok {
+						assistantBlocks = append(assistantBlocks, m)
 						if s, _ := m["text"].(string); s != "" {
 							words.WriteString(s)
 							words.WriteString("\n")
@@ -153,7 +155,8 @@ func TestClaudeReplayLeavesThinkingOut(t *testing.T) {
 	}
 	check(t, words.String(), "fix the bug", "reading the file", "package a", "fixed it", "now add a test", "added")
 	// the user line holds the conversation before the reply: sig1, the
-	// sealed block and sig2. sig3 is the reply's own thinking, in the
-	// assistant line after it, not here.
+	// sealed block and sig2. The reply's own thinking rides in the
+	// assistant line after it, as a thinking block with its signature.
 	hasThinking(t, user.Message.Content, "sig1", sealed, "sig2")
+	hasThinking(t, assistantBlocks, "sig3")
 }
